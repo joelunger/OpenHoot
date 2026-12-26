@@ -1,0 +1,12 @@
+services:
+  openhoot:
+    build: .
+    restart: unless-stopped
+    ports: ["3000:3000"]
+    environment:
+      HOST_PASSWORD: "${HOST_PASSWORD:?Bitte HOST_PASSWORD setzen}"
+      PUBLIC_URL: "${PUBLIC_URL:-}"
+    volumes:
+      - quizzes:/app/data/quizzes
+volumes:
+  quizzes:

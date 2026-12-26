@@ -1,0 +1,17 @@
+[Unit]
+Description=OpenHoot Quiz-Server
+After=network.target
+
+[Service]
+User=openhoot
+WorkingDirectory=/opt/openhoot
+EnvironmentFile=/etc/openhoot.env
+ExecStart=/usr/bin/node server.js
+Restart=always
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/openhoot/data
+
+[Install]
+WantedBy=multi-user.target
