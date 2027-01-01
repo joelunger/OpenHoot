@@ -12,6 +12,7 @@ const send = connect(
     else if (m.t === 'error') { notice = m.error; library(); }
     else if (m.t === 'bye') { leave(m.reason); }
     else if (m.t === 'report') download('ergebnisse.csv', m.csv, 'text/csv');
+    else if (m.t === 'player-error') alert(m.error);
     else if (m.t === 'state') render(m);
   },
 );
@@ -135,7 +136,16 @@ function designer() {
   const draft = structuredClone(theme);
   const error = h('p', { class: 'error' });
   const change = () => { applyTheme(structuredClone(draft)); mark(); };
-  const presets = Object.entries(PRESETS).map(([key, label]) => h('button', { class: `swatch ${key}`, onclick: () => { draft.preset = key; draft.image = ''; url.value = ''; change(); } }, label));
+  const presets = Object.entries(PRESETS).map(([key, label]) => h('button', { class: `swatch ${key}`, onclick: () => {
+    draft.preset = key;
+    draft.image = '';
+    url.value = '';
+    if (key === 'quizshow') {
+      draft.accent = '#7252e8';
+      draft.colors = ['#b71c36', '#145db5', '#765000', '#1d6908'];
+    }
+    change();
+  } }, label));
   const mark = () => presets.forEach((b) => b.classList.toggle('active', b.classList.contains(draft.preset) && !draft.image));
   const color = (value, set, label) => h('input', { type: 'color', value, 'aria-label': label, oninput: (e) => { set(e.target.value); change(); } });
   const url = h('input', { placeholder: 'https://… (Bild-Adresse)', 'aria-label': 'Bild-Adresse', value: draft.image?.startsWith('http') ? draft.image : '', onchange: () => { draft.image = url.value.trim(); change(); } });
@@ -185,11 +195,40 @@ function controlsFor(s, label, disabled) {
   return h('footer', { class: 'bar' },
     h('span', null, `PIN ${s.pin}`),
     h('div', { class: 'tools' },
+      h('button', { onclick: () => managePlayers(s) }, `Spieler (${s.players.length})`),
       h('button', { onclick: () => send({ t: 'lock', value: !s.locked }) }, icon(s.locked ? 'lock' : 'unlock'), s.locked ? ' Gesperrt' : ' Offen'),
       h('button', { onclick: designer, title: 'Gestaltung', 'aria-label': 'Gestaltung' }, icon('palette')),
       h('button', { onclick: () => document.documentElement.requestFullscreen() }, 'Vollbild'),
       h('button', { onclick: () => { if (confirm('Spiel beenden?')) { send({ t: 'end' }); leave(); } } }, 'Beenden'),
       label && h('button', { class: 'primary', disabled, onclick: next }, label)));
+}
+function managePlayers(s) {
+  const dialog = h('dialog', { class: 'player-dialog', onclick: (e) => { if (e.target === dialog) dialog.close(); } },
+    h('div', { class: 'player-dialog-head' }, h('h2', null, 'Spieler verwalten'), h('button', { onclick: () => dialog.close(), 'aria-label': 'Schließen' }, '×')),
+    s.players.length
+      ? s.players.map((p) => h('div', { class: 'player-row' },
+        h('div', null, h('b', null, p.name), h('small', null, p.online ? 'Online' : 'Offline')),
+        h('div', { class: 'tools' },
+          h('button', { onclick: () => {
+            const name = prompt(`Neuer Name für ${p.name}:`, p.name);
+            if (name !== null) { send({ t: 'rename', id: p.id, name }); dialog.close(); }
+          } }, 'Umbenennen'),
+          h('button', { onclick: () => { send({ t: 'kick', id: p.id }); dialog.close(); } }, 'Entfernen'),
+          h('button', { class: 'danger', onclick: () => { send({ t: 'ban', id: p.id }); dialog.close(); } }, 'Für dieses Spiel sperren'))))
+      : h('p', { class: 'center' }, 'Noch keine Spieler.'),
+  );
+  document.body.append(dialog);
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  dialog.showModal();
+}
+function showQr(pin) {
+  const src = `/qr?pin=${pin}&origin=${encodeURIComponent(location.origin)}&scheme=${encodeURIComponent(location.protocol)}`;
+  const dialog = h('dialog', { class: 'qr-dialog', onclick: (e) => { if (e.target === dialog) dialog.close(); } },
+    h('button', { class: 'qr-close', onclick: () => dialog.close(), 'aria-label': 'Schließen' }, '×'),
+    h('img', { class: 'qr-large', src, alt: 'Vergrößerter QR-Code zum Beitreten' }));
+  document.body.append(dialog);
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  dialog.showModal();
 }
 // Lobby nur ergänzen: neue Namen springen herein, der Rest bleibt stehen
 function updateLobby(s) {
@@ -205,6 +244,7 @@ function updateLobby(s) {
       names.append(chip);
       beep(520 + (chips.size % 8) * 60, 70);
     }
+    chip.textContent = p.name;
     chip.classList.toggle('dim', !p.online);
   }
   const footer = controlsFor(s, 'Start', !s.players.length);
@@ -220,7 +260,12 @@ function render(s) {
     return;
   }
   // Während einer Frage nur den Zähler ändern, damit nichts flackert
-  if (!changed && s.phase === 'question') { last = s; document.getElementById('answered').textContent = s.answered; return; }
+  if (!changed && s.phase === 'question') {
+    last = s;
+    document.getElementById('answered').textContent = s.answered;
+    app.querySelector('footer')?.replaceWith(controlsFor(s, 'Auflösen'));
+    return;
+  }
   if (changed && last) beep(s.phase === 'reveal' ? 880 : s.phase === 'podium' ? 660 : 440, 200);
   last = s;
   app.classList.toggle('still', !changed); // Animationen nur beim Phasenwechsel abspielen
@@ -240,9 +285,12 @@ function render(s) {
     const count = h('h2', { class: 'chip' });
     const names = h('div', { class: 'names panel' });
     const root = h('section', { class: 'join' },
-      h('div', { class: 'panel' }, h('p', null, 'Öffne im Browser'), h('div', { class: 'address' }, s.url ? s.url.replace(/^https?:\/\//, '') : location.host)),
+      h('div', { class: 'panel' }, h('p', null, 'Öffne im Browser'), h('div', { class: 'address' }, location.origin)),
       h('div', { class: 'panel' }, h('p', null, 'Spiel-PIN'), h('div', { class: 'pin' }, s.pin)),
-      h('div', { class: 'panel' }, h('img', { class: 'qr', src: `/qr?pin=${s.pin}`, alt: 'QR-Code zum Beitreten' })));
+      h('div', { class: 'panel' }, h('img', {
+        class: 'qr', src: `/qr?pin=${s.pin}&origin=${encodeURIComponent(location.origin)}&scheme=${encodeURIComponent(location.protocol)}`,
+        alt: 'QR-Code zum Beitreten', title: 'Klicken zum Vergrößern', onclick: () => showQr(s.pin),
+      })));
     const footer = controls('Start', !s.players.length);
     lobby = { root, count, names, footer, chips: new Map() };
     show(root, h('div', { class: 'center' }, count), names, footer);
@@ -265,7 +313,7 @@ function render(s) {
       const max = Math.max(1, ...s.counts);
       result = [h('div', { class: 'chart panel' }, s.counts.map((n, i) => {
         const bar = h('div', { class: `a${i}` });
-        bar.style.height = `${(n / max) * 160 + 4}px`;
+        bar.style.height = `${(n / max) * 240 + 8}px`;
         return h('div', null, h('b', null, n), bar, h('span', null, s.correct.includes(i) ? icon('check') : '\u00a0'));
       })), tiles(true)];
     } else if (s.solution) {
@@ -293,7 +341,10 @@ function render(s) {
       result = h('div', { class: 'panel scale' }, h('div', { class: 'big-value' }, fmt(s.slider.value)), track,
         h('div', { class: 'ends' }, h('b', null, fmt(q.min)), h('b', null, fmt(q.max))), h('p', null, `${s.right} richtig (Toleranz ± ${fmt(s.slider.margin)})`));
     } else {
-      result = h('div', { class: 'card center' }, h('h2', null, icon('check'), ' ' + s.accepted.join(' / ')), s.texts.map((t) => h('p', null, icon(t.ok ? 'check' : 'cross'), ` ${t.text} (${t.n})`)));
+      result = h('div', { class: 'card center type-results' },
+        h('h2', null, icon('check'), ' ' + s.accepted.join(' / ')),
+        s.texts.map((t) => h('p', { class: `type-result ${t.ok ? 'correct' : 'incorrect'}` },
+          icon(t.ok ? 'check' : 'cross'), h('span', null, t.text), h('b', null, `${t.n}×`))));
     }
     return show(head(), result, controls('Weiter'));
   }
@@ -313,7 +364,7 @@ function streakNote(k, label) {
     k ? h('span', null, `${label}: `, h('b', null, k.names.join(', ') + (k.more ? ` +${k.more}` : '')), ` mit ${k.n} richtigen in Folge`) : h('span', null, 'Noch keine Serie'));
 }
 function leaderboard(list) {
-  const STEP = 68;
+  const STEP = 90;
   // Start: alte Reihenfolge, danach gleiten alle auf den neuen Platz
   const old = [...list].sort((a, b) => (a.prev ?? a.rank) - (b.prev ?? b.rank));
   const box = h('ol', { class: 'ladder' });

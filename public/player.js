@@ -6,6 +6,11 @@ let picked = [];
 let podiumTimer;
 let shownPodium = null;
 let lastIndex = -1;
+let deviceId = localStorage.getItem('openhoot-device');
+if (!deviceId) {
+  deviceId = crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  localStorage.setItem('openhoot-device', deviceId);
+}
 
 const send = connect(
   () => { if (session) send({ t: 'resume', ...session }); else join(); },
@@ -22,7 +27,7 @@ function join() {
   const pin = h('input', { placeholder: 'Spiel-PIN', inputMode: 'numeric', maxLength: 6, value: new URLSearchParams(location.search).get('pin') || document.querySelector('[name=pin]')?.value || '', name: 'pin', 'aria-label': 'Spiel-PIN' });
   const name = h('input', { placeholder: 'Spitzname', maxLength: 15, name: 'nick', value: document.querySelector('[name=nick]')?.value || '', 'aria-label': 'Spitzname', autocomplete: 'off' });
   show(h('h1', { class: 'logo' }, theme.title),
-    h('form', { class: 'card', onsubmit: (e) => { e.preventDefault(); notice = ''; send({ t: 'join', pin: pin.value.trim(), name: name.value }); } },
+    h('form', { class: 'card', onsubmit: (e) => { e.preventDefault(); notice = ''; send({ t: 'join', pin: pin.value.trim(), name: name.value, deviceId }); } },
       pin, name, h('button', { class: 'primary' }, 'Beitreten'), notice && h('p', { class: 'error' }, notice)));
 }
 

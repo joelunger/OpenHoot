@@ -124,7 +124,7 @@ function confetti(n = 80) {
 }
 // Gestaltung (vom Moderator eingestellt, gilt für alle)
 let theme = { title: 'OpenHoot', sound: true };
-const PRESETS = { nacht: 'Nacht', aurora: 'Aurora', sunset: 'Abendrot', wald: 'Wald', hell: 'Hell' };
+const PRESETS = { nacht: 'Nacht', aurora: 'Aurora', sunset: 'Abendrot', wald: 'Wald', hell: 'Hell', quizshow: 'Quizshow' };
 function applyTheme(t) {
   theme = t;
   const root = document.documentElement;

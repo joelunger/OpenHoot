@@ -49,9 +49,9 @@ if [ -z "$URL" ]; then echo "Der Tunnel ist nicht gestartet:"; tail -n 20 "$LOG"
 
 echo
 echo "  Spieler:    $URL"
-echo "  Moderator:  http://localhost:3000/host"
+echo "  Moderator:  $URL/host"
 echo "  Passwort:   $(cat passwort.txt)"
 echo "  Beenden:    Ctrl+C"
 echo
-(sleep 2; open "http://localhost:3000/host") &
+(sleep 2; open "$URL/host") &
 HOST_PASSWORD="$(cat passwort.txt)" PUBLIC_URL="$URL" caffeinate -i "$TOOLS/node/bin/node" server.js

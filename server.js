@@ -100,7 +100,8 @@ function listQuizzes() {
 
 /* ---------- Gestaltung ---------- */
 const SETTINGS_FILE = path.join(QUIZ_DIR, 'gestaltung.cfg');
-const DEFAULTS = { title: 'OpenHoot', preset: 'nacht', accent: '#8b7cff', colors: ['#6d5efc', '#0e9fbd', '#ee7326', '#e5488b'], image: '', motion: true, sound: true };
+const LEGACY_DEFAULT_COLORS = ['#6d5efc', '#0e9fbd', '#ee7326', '#e5488b'];
+const DEFAULTS = { title: 'OpenHoot', preset: 'nacht', accent: '#8b7cff', colors: ['#4433b8', '#00677f', '#a84300', '#a9285b'], image: '', motion: true, sound: true };
 function cleanSettings(raw, old) {
   const hex = (v, d) => (/^#[0-9a-f]{6}$/i.test(v) ? v : d);
   let image = String(raw?.image ?? '');
@@ -108,9 +109,12 @@ function cleanSettings(raw, old) {
   const ok = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(image) || /^https?:\/\/[^\s"'\\]{1,500}$/.test(image);
   return {
     title: str(raw?.title, 30) || DEFAULTS.title,
-    preset: ['nacht', 'aurora', 'sunset', 'wald', 'hell'].includes(raw?.preset) ? raw.preset : DEFAULTS.preset,
+    preset: ['nacht', 'aurora', 'sunset', 'wald', 'hell', 'quizshow'].includes(raw?.preset) ? raw.preset : DEFAULTS.preset,
     accent: hex(raw?.accent, DEFAULTS.accent),
-    colors: DEFAULTS.colors.map((d, i) => hex(raw?.colors?.[i], d)),
+    colors: DEFAULTS.colors.map((d, i) => {
+      const color = hex(raw?.colors?.[i], d);
+      return color.toLowerCase() === LEGACY_DEFAULT_COLORS[i] ? d : color;
+    }),
     image: ok ? image : '',
     motion: raw?.motion !== false,
     sound: raw?.sound !== false,
@@ -143,7 +147,6 @@ const base = (g) => ({
 function hostState(g) {
   const s = base(g);
   s.locked = g.locked;
-  s.url = PUBLIC_URL || undefined;
   s.players = active(g).map((p) => ({ id: p.id, name: p.name, online: Boolean(p.ws) }));
   if (g.index >= 0) s.question = publicQuestion(g);
   if (g.phase === 'question') s.answered = active(g).filter((p) => p.answer).length;
@@ -320,7 +323,7 @@ const handlers = {
     }
     let pin;
     do pin = String(crypto.randomInt(100000, 1000000)); while (games.has(pin));
-    const g = { pin, quiz, host: ws, key: id(), players: new Map(), phase: 'lobby', index: -1, deadline: 0, locked: false, history: [] };
+    const g = { pin, quiz, host: ws, key: id(), players: new Map(), bannedNames: new Set(), bannedDeviceIds: new Set(), phase: 'lobby', index: -1, deadline: 0, locked: false, history: [] };
     games.set(pin, g);
     ws.ctx = { g, host: true };
     send(ws, { t: 'hosting', pin, key: g.key });
@@ -343,12 +346,14 @@ const handlers = {
     const g = games.get(String(m.pin));
     if (!g) { fail(ws.ip); return error('Diese Spiel-PIN gibt es nicht'); }
     const name = str(m.name, 15).replace(/[\p{Cc}\p{Cf}]/gu, '');
+    const deviceId = str(m.deviceId, 100);
     if (!name) return error('Bitte einen Namen eingeben');
     if (g.locked) return error('Das Spiel ist gesperrt');
     if (g.phase === 'podium') return error('Das Spiel ist vorbei');
     if (g.players.size >= MAX_PLAYERS) return error('Das Spiel ist voll');
+    if (g.bannedNames.has(norm(name)) || (deviceId && g.bannedDeviceIds.has(deviceId))) return error('Du bist für dieses Spiel gesperrt');
     if (active(g).some((p) => norm(p.name) === norm(name))) return error('Name ist schon vergeben');
-    const p = { id: id(6), token: id(), name, ws, score: 0, streak: 0, best: 0, prevRank: null, hits: 0, time: 0, gain: 0, correct: false, answer: null };
+    const p = { id: id(6), token: id(), deviceId, name, ws, score: 0, streak: 0, best: 0, prevRank: null, hits: 0, time: 0, gain: 0, correct: false, answer: null };
     g.players.set(p.id, p);
     ws.ctx = { g, p };
     send(ws, { t: 'joined', pin: g.pin, token: p.token });
@@ -411,6 +416,33 @@ const handlers = {
     g.players.delete(p.id);
     toHost(g);
     checkAllAnswered(g);
+  },
+  ban(ws, m) {
+    const { g, host } = ws.ctx || {};
+    const p = host && g.players.get(m.id);
+    if (!p) return;
+    g.bannedNames.add(norm(p.name));
+    if (p.deviceId) g.bannedDeviceIds.add(p.deviceId);
+    clearTimeout(p.gone);
+    send(p.ws, { t: 'bye', reason: 'Du wurdest für dieses Spiel gesperrt' });
+    if (p.ws) p.ws.ctx = null;
+    g.players.delete(p.id);
+    toHost(g);
+    checkAllAnswered(g);
+  },
+  rename(ws, m) {
+    const { g, host } = ws.ctx || {};
+    if (!host) return;
+    const p = g.players.get(m.id);
+    if (!p) return;
+    const name = str(m.name, 15).replace(/[\p{Cc}\p{Cf}]/gu, '');
+    if (!name) return send(ws, { t: 'player-error', error: 'Bitte einen Namen eingeben' });
+    if (g.bannedNames.has(norm(name))) return send(ws, { t: 'player-error', error: 'Dieser Name ist für dieses Spiel gesperrt' });
+    if (active(g).some((other) => other !== p && norm(other.name) === norm(name))) {
+      return send(ws, { t: 'player-error', error: 'Name ist schon vergeben' });
+    }
+    p.name = name;
+    broadcast(g);
   },
   lock(ws, m) {
     const { g, host } = ws.ctx || {};
@@ -478,7 +510,20 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/qr') {
       const pin = url.searchParams.get('pin') || '';
       if (!games.has(pin)) return reply(res, 404, { error: 'unbekannt' });
-      const origin = PUBLIC_URL || `${req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'}://${req.headers.host}`;
+      const requestedOrigin = url.searchParams.get('origin');
+      let browserOrigin;
+      if (requestedOrigin) {
+        try {
+          const parsed = new URL(requestedOrigin);
+          if (!['http:', 'https:'].includes(parsed.protocol)) return reply(res, 400, { error: 'Ungültige Adresse' });
+          browserOrigin = parsed.origin;
+        } catch { return reply(res, 400, { error: 'Ungültige Adresse' }); }
+      }
+      const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+      const scheme = url.searchParams.get('scheme') === 'https:' || (url.searchParams.get('scheme') !== 'http:' && forwardedProto === 'https')
+        ? 'https' : 'http';
+      const forwardedHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
+      const origin = browserOrigin || PUBLIC_URL || `${scheme}://${forwardedHost || req.headers.host}`;
       return reply(res, 200, await QRCode.toString(`${origin}/?pin=${pin}`, { type: 'svg', margin: 1 }), 'image/svg+xml');
     }
     if (req.method === 'GET' && url.pathname === '/settings') return reply(res, 200, publicSettings());
